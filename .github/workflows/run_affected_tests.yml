@@ -84,7 +84,12 @@ jobs:
   process:
 
     # Define a display name:
-    name: 'Run affected tests'
+    name: 'Run affected tests (shard ${{ matrix.shard }}/8)'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
 
     # Only run this job if a pull request does not have a "ci: Skip" label:
     if: "${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci: Skip') }}"
@@ -181,6 +186,8 @@ jobs:
         env:
           DIRECTORIES_USER_INPUT: ${{ steps.changed-directories-user-input.outputs.directories }}
           DIRECTORIES_CHANGED: ${{ steps.changed-directories.outputs.directories }}
+          TEST_SHARD_INDEX: ${{ matrix.shard }}
+          TEST_SHARD_COUNT: 8
         run: |
           if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
             directories="$DIRECTORIES_USER_INPUT"
@@ -189,3 +196,15 @@ jobs:
           fi
           . "$GITHUB_WORKSPACE/.github/workflows/scripts/run_affected_tests/run" "$directories"
         timeout-minutes: 30
+
+  # Preserve the aggregate check name for branch protection.
+  result:
+    name: 'Run affected tests'
+    needs: process
+    if: always() && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci: Skip'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Check all shards'
+        env:
+          RESULT: ${{ needs.process.result }}
+        run: test "$RESULT" = success

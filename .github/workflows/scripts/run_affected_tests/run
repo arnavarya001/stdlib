@@ -49,6 +49,7 @@ heartbeat_interval='30s'
 
 # Declare a variable for storing the heartbeat process id:
 heartbeat_pid=""
+patterns_file=""
 
 
 # FUNCTIONS #
@@ -65,6 +66,9 @@ on_error() {
 # Runs clean-up tasks.
 cleanup() {
 	stop_heartbeat
+	if [ -n "${patterns_file}" ]; then
+		rm -f "${patterns_file}"
+	fi
 }
 
 # Starts a heartbeat.
@@ -122,19 +126,16 @@ main() {
 	# Extract package names from changed package directories (e.g., @stdlib/math/base/special/sin) by removing the leading 'lib/node_modules/':
 	packages=$(echo "${directories}" | sed -E 's/^lib\/node_modules\///')
 
-	# Find all package directories which `require()` one of the changed packages:
+	# Search tracked source files once for imports of any changed package.
+	patterns_file=$(mktemp)
+	printf "require( '%s' )\n" ${packages} > "${patterns_file}"
+	echo 'Finding packages which depend on the changed packages...'
+	dependents=$(git grep -lF -f "${patterns_file}" -- ':(glob)lib/node_modules/@stdlib/**/*.js') || true
 	required_by=""
-	for package in ${packages}; do
-		echo "Finding packages which depend on '${package}'..."
-		escaped_package=$(echo "$package" | sed 's/[\/&]/\\&/g')
-		dependents=$(find lib/node_modules/@stdlib -type f -name '*.js' -exec grep -ol -E "require\( [']${escaped_package}['] \)" {} +) || true
-		echo "Found: ${dependents}"
-		if [ -n "${dependents}" ]; then
-			dependents=$(dirname $dependents | sed -E 's/\/(benchmark|bin|data|docs|etc|examples|include|lib|scripts|src|test)(\/.*)?$//' | sort -u)
-			echo "List of dependents: ${dependents}"
-			required_by="${required_by} ${dependents}"
-		fi
-	done
+	if [ -n "${dependents}" ]; then
+		required_by=$(printf '%s\n' "${dependents}" | sed -E 's/\/[^/]+$//; s/\/(benchmark|bin|data|docs|etc|examples|include|lib|scripts|src|test)(\/.*)?$//' | sort -u)
+		echo "List of dependents: ${required_by}"
+	fi
 
 	# Concatenate the list of changed package directories and package directories which `require()` one of the changed packages:
 	if [ -n "${required_by}" ]; then
@@ -166,6 +167,11 @@ main() {
 
 	# Exclude files residing in test fixtures directories:
 	files=$(echo "${files}" | grep -v '/fixtures/') || true
+
+	# Partition the sorted test list without changing which tests are run.
+	if [ -n "${TEST_SHARD_COUNT:-}" ]; then
+		files=$(printf '%s\n' ${files} | awk -v shard="${TEST_SHARD_INDEX}" -v count="${TEST_SHARD_COUNT}" '((NR-1) % count) == shard')
+	fi
 
 	if [[ -n "${files}" ]]; then
 		# Invoke make in batches, capped well under the 128KiB Linux single-argument limit, in order to avoid "Argument list too long" errors:
